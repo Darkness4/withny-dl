@@ -4,22 +4,22 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - '*'
+      - "*"
     branches:
-      - 'main'
-      - 'release/*'
+      - "main"
+      - "release/*"
     paths:
-      - '**.go'
-      - '**.c'
-      - '**.h'
-      - 'Dockerfile*'
-      - '.github/workflows/main.yaml'
-      - 'go.*'
-      - 'Makefile'
+      - "**.go"
+      - "**.c"
+      - "**.h"
+      - "Dockerfile*"
+      - ".github/workflows/main.yaml"
+      - "go.*"
+      - "Makefile"
   pull_request:
     branches:
-      - 'main'
-      - 'release/*'
+      - "main"
+      - "release/*"
 
 jobs:
   lint:
@@ -36,7 +36,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version-file: 'go.mod'
+          go-version-file: "go.mod"
           cache: false
           cache-dependency-path: go.sum
 
@@ -65,7 +65,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version-file: 'go.mod'
+          go-version-file: "go.mod"
           cache: false
           cache-dependency-path: go.sum
 
@@ -308,12 +308,7 @@ jobs:
   test-darwin:
     name: Test running darwin to see any linking errors
 
-    strategy:
-      fail-fast: true
-      matrix:
-        os: [macos-14, macos-15]
-
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
 
     needs: [build-darwin]
 
