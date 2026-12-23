@@ -32,7 +32,7 @@ func TestRefreshSessionExpiryAlert(t *testing.T) {
 			_, _ = res.Write([]byte(`{"direct":0,"group":0}`))
 		}),
 	)
-	reader := secret.Static{SavedCredentials: api.SavedCredentials{SessionToken: "mock-session-token"}}
+	reader := secret.Static{SessionToken: "mock-session-token"}
 
 	newClient := func() (*api.Client, *secret.MockCache, *captureNotifier) {
 		mock := secret.NewMockCache()
@@ -93,7 +93,7 @@ func TestRefreshSessionExpired(t *testing.T) {
 	)
 	impl := api.NewClient(
 		server.Client(),
-		secret.Static{SavedCredentials: api.SavedCredentials{SessionToken: "mock-session-token"}},
+		secret.Static{SessionToken: "mock-session-token"},
 		secret.NewMockCache(),
 		api.WithValidateURL(server.URL),
 	)

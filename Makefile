@@ -92,11 +92,9 @@ target/release.md: target/checksums.txt
 	sed -e '/@@@CHECKSUMS@@@/{r target/checksums.txt' -e 'd}' .github/RELEASE_TEMPLATE.md > $@
 
 target/withny-dl-linux-amd64 target/withny-dl-linux-arm64:
-	podman manifest rm localhost/builder:static || true
 	mkdir -p ./target
-	podman build \
-		--manifest localhost/builder:static \
-		--jobs=2 --platform=linux/amd64,linux/arm64/v8 \
+	docker buildx build \
+		--platform=linux/amd64,linux/arm64/v8 \
 		--target export \
 		--output=type=local,dest=./target \
 		-f Dockerfile.static .
@@ -107,8 +105,8 @@ target-static: target/withny-dl-linux-amd64 target/withny-dl-linux-arm64
 
 target/withny-dl-windows-amd64.exe:
 	mkdir -p ./target
-	podman build \
-		-t localhost/builder:static-windows \
+	docker buildx build \
+		--tag localhost/builder:static-windows \
 		--target export \
 		--output=type=local,dest=./target \
 		-f Dockerfile.static-windows .
@@ -118,11 +116,9 @@ target/withny-dl-windows-amd64.exe:
 target-static-windows: target/withny-dl-windows-amd64.exe
 
 target/withny-dl-darwin-amd64 target/withny-dl-darwin-arm64:
-	podman manifest rm localhost/builder:darwin || true
 	mkdir -p ./target
-	podman build \
-		--manifest localhost/builder:darwin \
-		--jobs=2 --platform=linux/amd64,linux/arm64/v8 \
+	docker buildx build \
+		--platform=linux/amd64,linux/arm64/v8 \
 		--target export \
 		--output=type=local,dest=./target \
 		-f Dockerfile.darwin .
@@ -133,14 +129,13 @@ target-darwin: target/withny-dl-darwin-amd64 target/withny-dl-darwin-arm64
 
 .PHONY: docker-static
 docker-static:
-	podman manifest rm ghcr.io/darkness4/withny-dl:latest || true
-	podman build \
-		--manifest ghcr.io/darkness4/withny-dl:latest \
-		--jobs=2 --platform=linux/amd64,linux/arm64/v8 \
+	docker buildx build \
+		--platform=linux/amd64,linux/arm64/v8 \
+		--tag ghcr.io/darkness4/withny-dl:latest \
+		--tag ghcr.io/darkness4/withny-dl:${VERSION_NO_V} \
+		--tag ghcr.io/darkness4/withny-dl:dev \
+		--push \
 		-f Dockerfile.static .
-	podman manifest push --all ghcr.io/darkness4/withny-dl:latest "docker://ghcr.io/darkness4/withny-dl:latest"
-	podman manifest push --all ghcr.io/darkness4/withny-dl:latest "docker://ghcr.io/darkness4/withny-dl:${VERSION_NO_V}"
-	podman manifest push --all ghcr.io/darkness4/withny-dl:latest "docker://ghcr.io/darkness4/withny-dl:dev"
 
 .PHONY: version
 version:
