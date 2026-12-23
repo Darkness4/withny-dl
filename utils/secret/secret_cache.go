@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/pbkdf2"
 
@@ -169,7 +170,13 @@ func (f *FileCache) Set(creds api.Credentials) error {
 	}
 	defer file.Close()
 
+	oldToken := current.SessionToken
 	current.SessionToken = creds.SessionToken
+	// Reset the expiry tracking when the session token changes.
+	if current.SessionFirstSeenAt.IsZero() || oldToken != creds.SessionToken {
+		current.SessionFirstSeenAt = time.Now()
+		current.SessionExpiryAlerted = false
+	}
 
 	// Encrypt the JSON data and write it to the writer
 	decrypted, err := json.Marshal(current)
@@ -211,4 +218,27 @@ func (f *FileCache) Invalidate() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return os.Remove(f.FilePath)
+}
+
+// MarkSessionExpiryAlerted records that the session expiry warning was sent.
+func (f *FileCache) MarkSessionExpiryAlerted() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	current, err := f.get()
+	if err != nil {
+		return err
+	}
+	current.SessionExpiryAlerted = true
+
+	file, err := os.OpenFile(f.FilePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	decrypted, err := json.Marshal(current)
+	if err != nil {
+		return err
+	}
+	return Encrypt(file, hardcodedSecret, decrypted)
 }

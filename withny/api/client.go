@@ -30,6 +30,12 @@ const (
 
 	// sessionCookieName is the cookie the user dumps from their browser after logging in.
 	sessionCookieName = "__Host-withny.sid"
+
+	// sessionLifetime is the assumed lifetime of a session cookie: the login
+	// Set-Cookie expires 60 days after the login.
+	sessionLifetime = 60 * 24 * time.Hour
+	// sessionExpiryWarnBefore alerts this long before the estimated expiry.
+	sessionExpiryWarnBefore = 7 * 24 * time.Hour
 )
 
 // maintenanceKeyword is used to check if the API is actually in maintenance.
@@ -107,6 +113,14 @@ type CachedCredentials struct {
 
 	// Hash is used to invalidate when the original secret changes.
 	Hash string
+
+	// SessionFirstSeenAt is when the current session token was first validated.
+	// The server never exposes the session expiry, so it is estimated from
+	// this date plus sessionLifetime.
+	SessionFirstSeenAt time.Time
+
+	// SessionExpiryAlerted is true once the expiry warning has been sent.
+	SessionExpiryAlerted bool
 }
 
 // CredentialsCache is an interface for caching credentials.
@@ -121,11 +135,21 @@ type CredentialsCache interface {
 	Invalidate() error
 }
 
+// SessionExpiryMarker is optionally implemented by a CredentialsCache to
+// support the session expiry warning.
+//
+// Without it, the warning is disabled, since it would be sent at each refresh.
+type SessionExpiryMarker interface {
+	// MarkSessionExpiryAlerted records that the session expiry warning was sent.
+	MarkSessionExpiryAlerted() error
+}
+
 // ClientOptions is the options for the withny API client.
 type ClientOptions struct {
 	clearCredentialCacheOnFailureAfter int
 	userAgent                          string
 	loginRetryDelay                    time.Duration
+	validateURL                        string
 }
 
 // ClientOption is a function that configures the withny API client.
@@ -139,6 +163,7 @@ type Client struct {
 	clearCredentialCacheOnFailureAfter int
 	userAgent                          string
 	loginRetryDelay                    time.Duration
+	validateURL                        string
 }
 
 // WithClearCredentialCacheOnFailureAfter sets the number of times to retry
@@ -160,6 +185,15 @@ func WithUserAgent(ua string) ClientOption {
 func WithLoginRetryDelay(d time.Duration) ClientOption {
 	return func(opts *ClientOptions) {
 		opts.loginRetryDelay = d
+	}
+}
+
+// WithValidateURL overrides the URL used to validate the session.
+//
+// It is meant for testing.
+func WithValidateURL(u string) ClientOption {
+	return func(opts *ClientOptions) {
+		opts.validateURL = u
 	}
 }
 
@@ -195,12 +229,17 @@ func NewClient(
 	if opts.loginRetryDelay == 0 {
 		opts.loginRetryDelay = 60 * time.Second
 	}
+	if opts.validateURL == "" {
+		opts.validateURL = validateURL
+	}
 	return &Client{
 		Client:                             client,
 		credentialsReader:                  reader,
 		credentialsCache:                   cache,
 		clearCredentialCacheOnFailureAfter: opts.clearCredentialCacheOnFailureAfter,
 		userAgent:                          opts.userAgent,
+		loginRetryDelay:                    opts.loginRetryDelay,
+		validateURL:                        opts.validateURL,
 	}
 }
 
@@ -325,7 +364,41 @@ func (c *Client) RefreshSession(ctx context.Context) (err error) {
 	if err := c.credentialsCache.Set(creds); err != nil {
 		log.Err(err).Msg("failed to cache credentials")
 	}
+	c.alertSessionExpirySoon(ctx, creds.SessionToken)
 	return nil
+}
+
+// alertSessionExpirySoon notifies the user when the session token is about to
+// expire. The server never exposes the expiry, so it is estimated from the
+// date the token was first validated plus sessionLifetime.
+func (c *Client) alertSessionExpirySoon(ctx context.Context, sessionToken string) {
+	marker, ok := c.credentialsCache.(SessionExpiryMarker)
+	if !ok {
+		return
+	}
+	cached, err := c.credentialsCache.Get()
+	if err != nil || cached.SessionToken != sessionToken {
+		return
+	}
+	if cached.SessionFirstSeenAt.IsZero() {
+		cached.SessionFirstSeenAt = time.Now()
+	}
+	expiresAt := cached.SessionFirstSeenAt.Add(sessionLifetime)
+	if cached.SessionExpiryAlerted || time.Now().Before(expiresAt.Add(-sessionExpiryWarnBefore)) {
+		return
+	}
+	log.Warn().
+		Time("expires_at", expiresAt).
+		Msg("session token is about to expire")
+	if err := notifier.NotifySessionExpiringSoon(
+		ctx,
+		expiresAt.Format("2006-01-02"),
+	); err != nil {
+		log.Err(err).Msg("notify failed")
+	}
+	if err := marker.MarkSessionExpiryAlerted(); err != nil {
+		log.Err(err).Msg("failed to mark session expiry alerted")
+	}
 }
 
 // initSession reads the credentials provided by the user and validates them.
@@ -354,13 +427,13 @@ func (c *Client) initSession(ctx context.Context) (Credentials, error) {
 		}
 		return Credentials{}, err
 	}
-	return Credentials{SessionToken: creds.SessionToken}, nil
+	return Credentials(creds), nil
 }
 
 // validateSession checks that the given session token is still valid by
 // hitting a cheap authenticated endpoint.
 func (c *Client) validateSession(ctx context.Context, sessionToken string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validateURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.validateURL, nil)
 	if err != nil {
 		return err
 	}
@@ -370,7 +443,7 @@ func (c *Client) validateSession(ctx context.Context, sessionToken string) error
 
 	log := log.With().
 		Str("method", "GET").
-		Str("url", validateURL).
+		Str("url", c.validateURL).
 		Logger()
 
 	res, err := c.Do(req)
@@ -402,10 +475,7 @@ func (c *Client) validateSession(ctx context.Context, sessionToken string) error
 		return fmt.Errorf("unexpected status code: %d", res.StatusCode)
 	}
 
-	if err := mapMaintenanceToHTTPError(req.URL.String(), req.Method, string(body)); err != nil {
-		return err
-	}
-	return nil
+	return mapMaintenanceToHTTPError(req.URL.String(), req.Method, string(body))
 }
 
 // GetUser will fetch the user for the given channelID.

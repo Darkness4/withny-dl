@@ -468,6 +468,16 @@ notifier:
       # title: "update available ({{ .Version }})"
       # message: "A new version ({{ .Version }}) of withny-dl is available. Please update."
       # priority: 7
+
+    ## SessionExpiringSoon is sent when the withny session token is about to
+    ## expire (estimated: 60 days after the token was first validated).
+    ## Available fields:
+    ##   - ExpiresAt
+    sessionExpiringSoon:
+      enabled: true
+      # title: "withny session expires soon ({{ .ExpiresAt }})"
+      # message: "The withny session token will expire around {{ .ExpiresAt }}. Please log in from your browser and dump a new \"__Host-withny.sid\" cookie value into your credentials file."
+      # priority: 7
 ````
 
 </details>

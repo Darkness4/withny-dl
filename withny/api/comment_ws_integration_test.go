@@ -47,12 +47,16 @@ func TestCommentWebSocket(t *testing.T) {
 		require.NoError(t, err)
 
 		commentsCh := make(chan *api.Comment, 10)
-		go ws.WatchComments(ctx, conn, suuid, commentsCh)
+		errCh := make(chan error, 1)
+		go func() { errCh <- ws.WatchComments(ctx, conn, suuid, commentsCh) }()
 
 		for {
 			select {
 			case comment := <-commentsCh:
 				t.Log(comment)
+			case err := <-errCh:
+				require.NoError(t, err)
+				return
 			case <-time.After(10 * time.Second):
 				return
 			}

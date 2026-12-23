@@ -96,3 +96,9 @@ func NotifyCanceled(
 func NotifyUpdateAvailable(ctx context.Context, version string) error {
 	return Notifier.NotifyUpdateAvailable(ctx, version)
 }
+
+// NotifySessionExpiringSoon notifies the user that the withny session token
+// is about to expire.
+func NotifySessionExpiringSoon(ctx context.Context, expiresAt string) error {
+	return Notifier.NotifySessionExpiringSoon(ctx, expiresAt)
+}

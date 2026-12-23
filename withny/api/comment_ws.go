@@ -9,6 +9,7 @@ import (
 	"io"
 	neturl "net/url"
 	"strings"
+	"time"
 
 	"github.com/Darkness4/withny-dl/graphql"
 	"github.com/coder/websocket"
@@ -41,6 +42,27 @@ const queryFormat = `subscription MySubscription {
 //
 // It is hardcoded here, but it can be found in the Next.JS static assets.
 const GraphQLEndpoint = "https://n2ngeklqxbg5rhhgiiia7tjzom.appsync-api.ap-northeast-1.amazonaws.com/graphql"
+
+// defaultCommentIdleTimeout is the maximum duration without any message (keep
+// alive included) before considering the connection dead.
+//
+// The server overrides it with "connectionTimeoutMs" in its connection_ack.
+const defaultCommentIdleTimeout = 5 * time.Minute
+
+// commentAckPayload is the payload of the connection_ack message.
+type commentAckPayload struct {
+	ConnectionTimeoutMs int64 `json:"connectionTimeoutMs"`
+}
+
+// commentDataPayload is the payload of the data message.
+//
+// Unlike WSCommentResponse, it is able to detect a null comment.
+type commentDataPayload struct {
+	Data struct {
+		OnPostComment *Comment `json:"onPostComment"`
+	} `json:"data"`
+	Errors json.RawMessage `json:"errors"`
+}
 
 // CommentWebSocket is used to interact with the withny CommentWebSocket.
 type CommentWebSocket struct {
@@ -85,7 +107,8 @@ func (w *CommentWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 		Logger()
 	ctx = log.WithContext(ctx)
 
-	// Build header query which is the base64 encoded value of the json of authorization and host.
+	// The chat token is passed as the second websocket subprotocol:
+	// "header-<url-safe base64 of the json authorization header>".
 	chatToken, err := w.FetchChatToken(ctx)
 	if err != nil {
 		log.Err(err).Msg("failed to fetch chat token")
@@ -93,29 +116,23 @@ func (w *CommentWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 	}
 	v := map[string]string{
 		"Authorization": "Bearer " + chatToken,
-		"Host":          w.url.Host,
+		"host":          w.url.Host,
 	}
 	vjson, err := json.Marshal(v)
 	if err != nil {
 		log.Err(err).Msg("failed to marshal header")
 		return nil, err
 	}
-	vb64 := base64.StdEncoding.EncodeToString(vjson)
-
-	q := w.realtimeURL.Query()
-	q.Set("header", vb64)
-	q.Set("payload", "e30=")
-	w.realtimeURL.RawQuery = q.Encode()
+	vb64 := base64.RawURLEncoding.EncodeToString(vjson)
 
 	// Connect to the websocket server
 	conn, _, err := websocket.Dial(ctx, w.realtimeURL.String(), &websocket.DialOptions{
 		HTTPClient: w.Client.Client,
 		HTTPHeader: map[string][]string{
-			"Origin":        {"https://www.withny.fun"},
-			"User-Agent":    {w.userAgent},
-			"Authorization": {"Bearer " + chatToken},
+			"Origin":     {"https://www.withny.fun"},
+			"User-Agent": {w.userAgent},
 		},
-		Subprotocols: []string{"graphql-ws"},
+		Subprotocols: []string{"graphql-ws", "header-" + vb64},
 	})
 	if err != nil {
 		log.Err(err).Msg("failed to dial websocket")
@@ -125,7 +142,21 @@ func (w *CommentWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 	return conn, nil
 }
 
+// readWithTimeout reads a message, and fails if nothing is received in time.
+func readWithTimeout(
+	ctx context.Context,
+	conn *websocket.Conn,
+	timeout time.Duration,
+) (websocket.MessageType, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return conn.Read(ctx)
+}
+
 // WatchComments listens for comments on the WebSocket.
+//
+// It returns an error when the connection is lost, or when the server rejects
+// the connection or the subscription.
 func (w *CommentWebSocket) WatchComments(
 	ctx context.Context,
 	conn *websocket.Conn,
@@ -138,16 +169,17 @@ func (w *CommentWebSocket) WatchComments(
 		Logger()
 	ctx = log.WithContext(ctx)
 
+	idleTimeout := defaultCommentIdleTimeout
+
 	// Connection init
-	go func() {
-		if err := w.ConnectionInit(ctx, conn); err != nil {
-			log.Err(err).Msg("failed to init connection")
-		}
-	}()
+	if err := w.ConnectionInit(ctx, conn); err != nil {
+		log.Err(err).Msg("failed to init connection")
+		return fmt.Errorf("failed to init connection: %w", err)
+	}
 
 	// Start listening for messages from the websocket server
 	for {
-		msgType, msg, err := conn.Read(ctx)
+		msgType, msg, err := readWithTimeout(ctx, conn, idleTimeout)
 		if err != nil {
 			if closeError, ok := errors.AsType[websocket.CloseError](err); ok {
 				if closeError.Code == websocket.StatusNormalClosure {
@@ -169,21 +201,47 @@ func (w *CommentWebSocket) WatchComments(
 			switch msgObj.Type {
 			case "connection_ack":
 				log.Info().Msg("ws fully connected")
+				var ack commentAckPayload
+				if err := json.Unmarshal(msgObj.Payload, &ack); err != nil {
+					log.Warn().Err(err).Msg("failed to decode connection_ack, using default timeout")
+				} else if ack.ConnectionTimeoutMs > 0 {
+					idleTimeout = time.Duration(ack.ConnectionTimeoutMs) * time.Millisecond
+				}
 				// Subscribe to comments
-				go func() {
-					if err := w.Subscribe(ctx, conn, streamID); err != nil {
-						log.Err(err).Msg("failed to subscribe")
-					}
-				}()
+				subCtx, cancel := context.WithTimeout(ctx, idleTimeout)
+				err := w.Subscribe(subCtx, conn, streamID)
+				cancel()
+				if err != nil {
+					log.Err(err).Msg("failed to subscribe")
+					return fmt.Errorf("failed to subscribe: %w", err)
+				}
 			case "start_ack":
 				log.Info().Msg("subscription started")
 			case "data":
-				var resp WSCommentResponse
+				var resp commentDataPayload
 				if err := json.Unmarshal(msgObj.Payload, &resp); err != nil {
 					log.Err(err).Msg("failed to decode comment")
 					continue
 				}
-				commentChan <- &resp.Data.OnPostComment
+				if len(resp.Errors) > 0 && string(resp.Errors) != "null" {
+					log.Error().
+						RawJSON("errors", resp.Errors).
+						Msg("received errors with the comment")
+				}
+				if resp.Data.OnPostComment == nil {
+					continue
+				}
+				select {
+				case commentChan <- resp.Data.OnPostComment:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			case "connection_error", "error", "complete":
+				return fmt.Errorf(
+					"subscription stopped by the server: type=%s, payload=%s",
+					msgObj.Type,
+					string(msgObj.Payload),
+				)
 			case "ka":
 				// It's a keep alive message!
 			default:

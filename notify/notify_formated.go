@@ -19,6 +19,8 @@ type NotificationFormats struct {
 	Error           NotificationFormat `yaml:"error,omitempty"`
 	Canceled        NotificationFormat `yaml:"canceled,omitempty"`
 	UpdateAvailable NotificationFormat `yaml:"updateAvailable,omitempty"`
+	// SessionExpiringSoon warns that the withny session token is about to expire.
+	SessionExpiringSoon NotificationFormat `yaml:"sessionExpiringSoon,omitempty"`
 }
 
 // NotificationFormat is a format for a notification.
@@ -42,6 +44,8 @@ type NotificationTemplates struct {
 	Error           NotificationTemplate
 	Canceled        NotificationTemplate
 	UpdateAvailable NotificationTemplate
+	// SessionExpiringSoon warns that the withny session token is about to expire.
+	SessionExpiringSoon NotificationTemplate
 }
 
 // NotificationTemplate is a template for a notification.
@@ -113,6 +117,12 @@ var DefaultNotificationFormats = NotificationFormats{
 		Message:  "A new version ({{ .Version }}) of withny-dl is available. Please update.",
 		Priority: 7,
 	},
+	SessionExpiringSoon: NotificationFormat{
+		Enabled:  new(true),
+		Title:    "withny session expires soon ({{ .ExpiresAt }})",
+		Message:  "The withny session token will expire around {{ .ExpiresAt }}. Please log in from your browser and dump a new \"__Host-withny.sid\" cookie value into your credentials file.",
+		Priority: 7,
+	},
 }
 
 func (old *NotificationFormat) applyNotificationFormatDefault(
@@ -145,6 +155,7 @@ func applyNotificationFormatsDefault(newFormat NotificationFormats) Notification
 	formats.Error.applyNotificationFormatDefault(newFormat.Error)
 	formats.Canceled.applyNotificationFormatDefault(newFormat.Canceled)
 	formats.UpdateAvailable.applyNotificationFormatDefault(newFormat.UpdateAvailable)
+	formats.SessionExpiringSoon.applyNotificationFormatDefault(newFormat.SessionExpiringSoon)
 	return formats
 }
 
@@ -157,17 +168,18 @@ func initializeTemplate(format NotificationFormat) NotificationTemplate {
 
 func initializeTemplates(formats NotificationFormats) NotificationTemplates {
 	return NotificationTemplates{
-		ConfigReloaded:  initializeTemplate(formats.ConfigReloaded),
-		LoginFailed:     initializeTemplate(formats.LoginFailed),
-		Panicked:        initializeTemplate(formats.Panicked),
-		Idle:            initializeTemplate(formats.Idle),
-		PreparingFiles:  initializeTemplate(formats.PreparingFiles),
-		Downloading:     initializeTemplate(formats.Downloading),
-		PostProcessing:  initializeTemplate(formats.PostProcessing),
-		Finished:        initializeTemplate(formats.Finished),
-		Error:           initializeTemplate(formats.Error),
-		Canceled:        initializeTemplate(formats.Canceled),
-		UpdateAvailable: initializeTemplate(formats.UpdateAvailable),
+		ConfigReloaded:      initializeTemplate(formats.ConfigReloaded),
+		LoginFailed:         initializeTemplate(formats.LoginFailed),
+		Panicked:            initializeTemplate(formats.Panicked),
+		Idle:                initializeTemplate(formats.Idle),
+		PreparingFiles:      initializeTemplate(formats.PreparingFiles),
+		Downloading:         initializeTemplate(formats.Downloading),
+		PostProcessing:      initializeTemplate(formats.PostProcessing),
+		Finished:            initializeTemplate(formats.Finished),
+		Error:               initializeTemplate(formats.Error),
+		Canceled:            initializeTemplate(formats.Canceled),
+		UpdateAvailable:     initializeTemplate(formats.UpdateAvailable),
+		SessionExpiringSoon: initializeTemplate(formats.SessionExpiringSoon),
 	}
 }
 
@@ -629,6 +641,47 @@ func (n *FormatedNotifier) NotifyCanceled(
 		titleSB.String(),
 		messageSB.String(),
 		n.NotificationFormats.Canceled.Priority,
+	)
+}
+
+// NotifySessionExpiringSoon sends a notification that the withny session token
+// is about to expire.
+func (n *FormatedNotifier) NotifySessionExpiringSoon(
+	ctx context.Context,
+	expiresAt string,
+) error {
+	if n.NotificationFormats.SessionExpiringSoon.Enabled == nil ||
+		(n.NotificationFormats.SessionExpiringSoon.Enabled != nil &&
+			!(*n.NotificationFormats.SessionExpiringSoon.Enabled)) {
+		return nil
+	}
+	var titleSB strings.Builder
+	var messageSB strings.Builder
+	if err := n.NotificationTemplates.SessionExpiringSoon.TitleTemplate.Execute(
+		&titleSB,
+		struct {
+			ExpiresAt string
+		}{
+			ExpiresAt: expiresAt,
+		},
+	); err != nil {
+		return err
+	}
+	if err := n.NotificationTemplates.SessionExpiringSoon.MessageTemplate.Execute(
+		&messageSB,
+		struct {
+			ExpiresAt string
+		}{
+			ExpiresAt: expiresAt,
+		},
+	); err != nil {
+		return err
+	}
+	return n.Notify(
+		ctx,
+		titleSB.String(),
+		messageSB.String(),
+		n.NotificationFormats.SessionExpiringSoon.Priority,
 	)
 }
 

@@ -11,7 +11,10 @@ import (
 
 	"github.com/Darkness4/withny-dl/socketio"
 	"github.com/Darkness4/withny-dl/utils/strings"
+	stdstrings "strings"
+
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
 
@@ -167,7 +170,10 @@ func (w *SessionWebSocket) Watch(
 
 // ConnectionInit initializes the connection to the WebSocket.
 func (w *SessionWebSocket) ConnectionInit(ctx context.Context, conn *websocket.Conn) error {
-	return conn.Write(ctx, websocket.MessageText, []byte(`40/channels,`))
+	// The browser joins with a client-generated session ID, echoed back in
+	// the "session" event.
+	sessionID := stdstrings.ReplaceAll(uuid.New().String(), "-", "")
+	return conn.Write(ctx, websocket.MessageText, []byte(`40/channels,{"sessionID":"`+sessionID+`"}`))
 }
 
 // FetchStreamMetadataSync will fetch the stream metadata from the server synchronously.

@@ -1,6 +1,8 @@
 package secret
 
 import (
+	"time"
+
 	"github.com/Darkness4/withny-dl/withny/api"
 )
 
@@ -35,6 +37,10 @@ func (m *MockCache) Get() (api.CachedCredentials, error) {
 
 // Set updates the in-memory credentials.
 func (m *MockCache) Set(creds api.Credentials) error {
+	if m.Credentials.SessionFirstSeenAt.IsZero() || m.Credentials.SessionToken != creds.SessionToken {
+		m.Credentials.SessionFirstSeenAt = time.Now()
+		m.Credentials.SessionExpiryAlerted = false
+	}
 	m.Credentials.SessionToken = creds.SessionToken
 	m.Invalidated = false
 	return nil
@@ -52,5 +58,11 @@ func (m *MockCache) Init(hash string) error {
 func (m *MockCache) Invalidate() error {
 	m.Invalidated = true
 	m.Credentials = api.CachedCredentials{}
+	return nil
+}
+
+// MarkSessionExpiryAlerted records that the session expiry warning was sent.
+func (m *MockCache) MarkSessionExpiryAlerted() error {
+	m.Credentials.SessionExpiryAlerted = true
 	return nil
 }

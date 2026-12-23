@@ -600,6 +600,7 @@ func (w *ChannelWatcher) Process(
 		go func() {
 			if err := DownloadChat(chatDownloadCtx, api.Scraper{Client: w.Client}, Chat{
 				ChannelID:      channelID,
+				PassCode:       w.params.PassCode,
 				OutputFileName: fnameChat,
 			}); err != nil {
 				log.Err(err).Msg("chat download failed")
