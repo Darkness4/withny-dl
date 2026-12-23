@@ -172,7 +172,7 @@ jobs:
           cosign sign --yes ${images}
 
       - name: Extract artifacts
-        if: startsWith(github.ref, 'refs/tags') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           file: Dockerfile.static
@@ -185,14 +185,14 @@ jobs:
             VERSION=v${{ steps.docker_meta.outputs.version }}
 
       - name: Move files
-        if: startsWith(github.ref, 'refs/tags') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
         run: |
           mkdir -p /tmp/artifacts
           mv /tmp/out/linux_amd64/withny-dl-linux-amd64 /tmp/artifacts/withny-dl-linux-amd64
           mv /tmp/out/linux_arm64/withny-dl-linux-arm64 /tmp/artifacts/withny-dl-linux-arm64
 
       - name: Upload artifacts
-        if: startsWith(github.ref, 'refs/tags') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-binaries
@@ -202,6 +202,7 @@ jobs:
 
   build-windows:
     name: Test Build withny-dl static windows binaries
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
 
     runs-on: ubuntu-latest
 
@@ -254,6 +255,7 @@ jobs:
 
   build-darwin:
     name: Test Build withny-dl darwin binaries
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
 
     runs-on: ubuntu-latest
 
@@ -307,6 +309,7 @@ jobs:
 
   test-darwin:
     name: Test running darwin to see any linking errors
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
 
     runs-on: macos-latest
 
@@ -324,6 +327,7 @@ jobs:
 
   test-windows:
     name: Test running windows to see any linking errors
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
 
     strategy:
       fail-fast: true
