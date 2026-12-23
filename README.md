@@ -14,7 +14,7 @@ Automatically download withny livestream. Written in Go.
     - [Deployments (Kubernetes/Docker-Compose)](#deployments-kubernetesdocker-compose)
   - [Usage](#usage)
   - [Details](#details)
-    - [Token-based authentication](#token-based-authentication)
+    - [Cookie-based authentication](#cookie-based-authentication)
     - [About the concatenation and the cleaning routine](#about-the-concatenation-and-the-cleaning-routine)
     - [About metrics, traces and continuous profiling](#about-metrics-traces-and-continuous-profiling)
       - [Prometheus (Pull-based, metrics only)](#prometheus-pull-based-metrics-only)
@@ -34,7 +34,7 @@ Automatically download withny livestream. Written in Go.
 - Remux the stream into an MP4 file.
 - Extract audio from the stream.
 - Concatenate and remux with previous recordings after it is finished (in case of crashes).
-- Session auto-refresh.
+- Session auto-validation and cached credentials.
 - No dependencies needed on the host.
 - Statically compiled with libav (ffmpeg) rather than running CLI commands on FFmpeg.
 - Very low CPU and RAM usage.
@@ -153,13 +153,13 @@ Minimal configuration:
 ```yaml
 # credentials.yaml
 # See below for more details.
-sessionToken: 'ey...'
+sessionToken: 's%3A...'
 ```
 
 ```yaml
 # config.yaml
 credentialsFile: 'credentials.yaml'
-## Withny-dl refreshes the token and must store it somewhere.
+## Withny-dl validates the session and must store it somewhere.
 ## The file is encrypted.
 cachedCredentialsFile: 'withny-dl.json'
 
@@ -199,11 +199,11 @@ channels:
 ## Example of content:
 ##
 ## ```yaml
-## sessionToken: "ey..."
+## sessionToken: "s%3A..."
 ## ```
 ##
 credentialsFile: 'credentials.yaml'
-## Withny-dl refreshes the token and must store it somewhere.
+## Withny-dl validates the session and must store it somewhere.
 ## The file is encrypted.
 cachedCredentialsFile: 'withny-dl.json'
 ## The cache will be cleared after X failures to login.
@@ -476,18 +476,20 @@ notifier:
 
 The [config.yaml](config.yaml) file already includes a documentation for each field. This section will explain some of the fields in more detail.
 
-### Token-based authentication
+### Cookie-based authentication
 
-Because withny offers SSO, no password can be used to login. Instead, a token must be used. The token can be obtained in your browser by fetching the cookies:
+Because withny offers SSO, no password can be used to login. Instead, you log in from your browser and dump the session cookie into the `credentials.yaml` file:
 
-- `__Secure-next-auth.session-token` (A JSON Web Ecryption Token `eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0ge...`)
+- `__Host-withny.sid` (a URL-encoded session cookie, `s%3A...`)
 
-You can fetch these cookies by opening the [inspector tools](https://developer.chrome.com/docs/devtools/application/cookies) (Application tab):
+Paste the cookie value **exactly as shown** (URL-encoded, starting with `s%3A`): do not decode it, the server expects the encoded form.
+
+You can fetch this cookie by opening the [inspector tools](https://developer.chrome.com/docs/devtools/application/cookies) (Application tab > Cookies > `https://www.withny.fun`):
 
 Now, let's talk about limitations:
 
-- The session token can **only** be used once. After that, the API will return an Unauthorized error. This means that the session token in the `credentials.yaml` file should be updated the moment you get an unauthorized error.
-- Obviously, this is not optimal, so **withny-dl will do it for you and cache it in the directory specified by `cachedCredentialsFile`** file (with the right permissions). The cache is invalidated if the session token fails or is used. If it is invalidated, it will fallback to the `credentials.yaml` file. And if this fails too, the program will exit with an error. **The program will not be able to restart itself if the session token is invalid.**
+- The session cookie eventually expires. This means that the session token in the `credentials.yaml` file should be updated the moment you get an unauthorized error.
+- Obviously, this is not optimal, so **withny-dl will validate the session for you and cache it in the directory specified by `cachedCredentialsFile`** file (with the right permissions). The cache is invalidated if the session token fails. If it is invalidated, it will fallback to the `credentials.yaml` file. And if this fails too, the program will exit with an error. **The program will not be able to restart itself if the session token is invalid.**
 
 Therefore, it is **extremely recommended to setup a notification channel to be notified when the program stops**. You can find availables channel at [shoutrrr](https://shoutrrr.nickfedor.com/latest/services/overview/).
 

@@ -15,18 +15,21 @@ import (
 	"github.com/Darkness4/withny-dl/notify/notifier"
 	"github.com/Darkness4/withny-dl/utils"
 	"github.com/Darkness4/withny-dl/utils/useragent"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog/log"
 )
 
 const (
 	apiURL              = "https://www.withny.fun/api"
-	sessionURL          = apiURL + "/auth/session"
-	csrfURL             = apiURL + "/auth/csrf"
+	validateURL         = apiURL + "/dm/user/unread"
 	userURL             = apiURL + "/user"
 	streamsURL          = apiURL + "/streams"
 	streamsWithRoomsURL = apiURL + "/streams/with-rooms"
 	streamPlaybackURL   = streamsURL + "/%s/playback-url"
+	guestPreviewURL     = streamsURL + "/%s/guest-preview"
+	chatsTokenURL       = apiURL + "/chats/token"
+
+	// sessionCookieName is the cookie the user dumps from their browser after logging in.
+	sessionCookieName = "__Host-withny.sid"
 )
 
 // maintenanceKeyword is used to check if the API is actually in maintenance.
@@ -62,6 +65,9 @@ func (e HTTPError) Error() string {
 // ErrStreamNotFound is when no stream is found when looking for the playback URL.
 var ErrStreamNotFound = errors.New("stream not found")
 
+// ErrSessionExpired is when the session token is no longer valid.
+var ErrSessionExpired = errors.New("session expired")
+
 // UnauthorizedError is when the request is unauthorized.
 type UnauthorizedError struct {
 	Body string
@@ -72,18 +78,12 @@ func (e UnauthorizedError) Error() string {
 	return fmt.Sprintf("unauthorized: %s", e.Body)
 }
 
-// Claims is the JWT claims for the withny API.
-type Claims struct {
-	jwt.RegisteredClaims
-	UserUUID  string `json:"userUuid"`
-	TokenUUID string `json:"tokenUuid"`
-	Scope     string `json:"scope"`
-}
-
 // Credentials is the credentials for the withny API.
+//
+// The session token is the value of the "__Host-withny.sid" cookie, dumped
+// by the user from their browser after logging in.
 type Credentials struct {
 	SessionToken string
-	AccessToken  string
 }
 
 // SavedCredentials is the saved credentials given by the user for the withny API.
@@ -217,20 +217,20 @@ func (c *Client) NewAuthRequestWithContext(
 	}
 	creds, err := c.credentialsCache.Get()
 	if err != nil {
-		log.Err(err).Msg("failed to get cached credentials")
-		return nil, fmt.Errorf("failed to get cached credentials: %w", err)
+		// No cache yet (e.g. anonymous mode): make an anonymous request.
+		log.Warn().Err(err).Msg("failed to get cached credentials, running anonymously")
+		creds = CachedCredentials{}
 	}
-	if creds.AccessToken == "" {
-		panic(
-			"NewAuthRequestWithContext was called when accesstoken was empty! Call the developer!",
-		)
+	// When no session token is provided, the request is made anonymously.
+	// Public endpoints (streams, user, guest-preview) accept it.
+	if creds.SessionToken != "" {
+		req.Header.Set("Cookie", sessionCookieName+"="+creds.SessionToken)
 	}
-	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
 	req.Header.Set("User-Agent", c.userAgent)
 	return req, nil
 }
 
-// RefreshSession will refresh the session token and cache new credentials.
+// RefreshSession will validate the session token and cache the credentials.
 //
 // It is **important** to call this function before making any authenticated requests.
 func (c *Client) RefreshSession(ctx context.Context) (err error) {
@@ -255,43 +255,63 @@ func (c *Client) RefreshSession(ctx context.Context) (err error) {
 		cachedCreds = CachedCredentials{}
 	}
 
+	// Anonymous mode: no session token provided, only public endpoints are used.
+	if original.SessionToken == "" && cachedCreds.SessionToken == "" {
+		log.Info().Msg("no session token provided, running anonymously")
+		return nil
+	}
+
 	switch {
 	case cachedCreds.SessionToken != "":
 		tries := 0
 		for {
-			creds, err = c.recycleSession(ctx, cachedCreds.SessionToken)
-			if err != nil {
-				if apiErr, ok := errors.AsType[HTTPError](err); ok {
-					if apiErr.Status == http.StatusServiceUnavailable ||
-						apiErr.Status == http.StatusGatewayTimeout ||
-						apiErr.Status == http.StatusBadGateway {
-						log.Err(err).
-							Int("tries", tries).
-							Msg("failed with server maintenance error, retrying later without increasing tries")
-						time.Sleep(c.loginRetryDelay)
-						continue
-					}
-				}
-				if tries < c.clearCredentialCacheOnFailureAfter {
+			err = c.validateSession(ctx, cachedCreds.SessionToken)
+			if err == nil {
+				creds = Credentials{SessionToken: cachedCreds.SessionToken}
+				break
+			}
+			if errors.Is(err, ErrSessionExpired) {
+				log.Err(err).Msg("session expired, will use provided credentials")
+				break
+			}
+			if apiErr, ok := errors.AsType[HTTPError](err); ok {
+				if apiErr.Status == http.StatusServiceUnavailable ||
+					apiErr.Status == http.StatusGatewayTimeout ||
+					apiErr.Status == http.StatusBadGateway {
 					log.Err(err).
 						Int("tries", tries).
-						Dur("delay", c.loginRetryDelay).
-						Msg("failed to refresh token from cache, retrying later")
-					tries++
+						Msg("failed with server maintenance error, retrying later without increasing tries")
 					time.Sleep(c.loginRetryDelay)
 					continue
 				}
-				log.Err(err).
-					Msg("failed to refresh token from cache, will use provided credentials")
-				if err := notifier.NotifyLoginFailed(ctx, err); err != nil {
-					log.Err(err).Msg("notify failed")
-				}
-				if err := c.credentialsCache.Invalidate(); err != nil {
-					log.Err(err).Msg("failed to invalidate cache")
-				}
-				creds, err = c.initSession(ctx)
 			}
+			if tries < c.clearCredentialCacheOnFailureAfter {
+				log.Err(err).
+					Int("tries", tries).
+					Dur("delay", c.loginRetryDelay).
+					Msg("failed to validate session from cache, retrying later")
+				tries++
+				time.Sleep(c.loginRetryDelay)
+				continue
+			}
+			log.Err(err).
+				Msg("failed to validate session from cache, will use provided credentials")
+			if err := notifier.NotifyLoginFailed(ctx, err); err != nil {
+				log.Err(err).Msg("notify failed")
+			}
+			if err := c.credentialsCache.Invalidate(); err != nil {
+				log.Err(err).Msg("failed to invalidate cache")
+			}
+			creds, err = c.initSession(ctx)
 			break
+		}
+		if err != nil && !errors.Is(err, ErrSessionExpired) {
+			log.Err(err).Msg("failed to validate session")
+		} else if err == nil {
+			err = nil
+		}
+		if errors.Is(err, ErrSessionExpired) {
+			creds, err = c.initSession(ctx)
 		}
 	default:
 		creds, err = c.initSession(ctx)
@@ -300,7 +320,7 @@ func (c *Client) RefreshSession(ctx context.Context) (err error) {
 		log.Err(err).Msg("failed to login")
 		return err
 	}
-	log.Info().Msg("login successful and token refreshed")
+	log.Info().Msg("session validated successfully")
 
 	if err := c.credentialsCache.Set(creds); err != nil {
 		log.Err(err).Msg("failed to cache credentials")
@@ -308,20 +328,84 @@ func (c *Client) RefreshSession(ctx context.Context) (err error) {
 	return nil
 }
 
+// initSession reads the credentials provided by the user and validates them.
 func (c *Client) initSession(ctx context.Context) (Credentials, error) {
-	log.Info().Msg("initial login")
+	log.Info().Msg("initial session validation")
 	creds, err := c.credentialsReader.Read()
 	if err != nil {
 		log.Err(err).Msg("failed to read credentials")
 		return Credentials{}, err
 	}
-	if creds.SessionToken != "" {
-		if err := c.credentialsCache.Init(creds.Hash()); err != nil {
-			log.Err(err).Msg("failed to cache credentials")
-		}
-		return c.recycleSession(ctx, creds.SessionToken)
+	if creds.SessionToken == "" {
+		return Credentials{}, fmt.Errorf(
+			"no session token provided, please log in from your browser and dump the %q cookie value",
+			sessionCookieName,
+		)
 	}
-	return Credentials{}, fmt.Errorf("no credentials provided")
+	if err := c.credentialsCache.Init(creds.Hash()); err != nil {
+		log.Err(err).Msg("failed to cache credentials")
+	}
+	if err := c.validateSession(ctx, creds.SessionToken); err != nil {
+		if errors.Is(err, ErrSessionExpired) {
+			return Credentials{}, fmt.Errorf(
+				"session token is expired, please log in from your browser and dump a new %q cookie value",
+				sessionCookieName,
+			)
+		}
+		return Credentials{}, err
+	}
+	return Credentials{SessionToken: creds.SessionToken}, nil
+}
+
+// validateSession checks that the given session token is still valid by
+// hitting a cheap authenticated endpoint.
+func (c *Client) validateSession(ctx context.Context, sessionToken string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, validateURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Cookie", sessionCookieName+"="+sessionToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
+
+	log := log.With().
+		Str("method", "GET").
+		Str("url", validateURL).
+		Logger()
+
+	res, err := c.Do(req)
+	if err != nil {
+		log.Err(err).Msg("failed to validate session")
+		return err
+	}
+	defer res.Body.Close()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		log.Err(err).Msg("failed to read body")
+		return err
+	}
+
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		log.Err(err).Msg("session expired")
+		return ErrSessionExpired
+	}
+	if res.StatusCode != http.StatusOK {
+		if res.StatusCode >= http.StatusInternalServerError {
+			return HTTPError{
+				Status: res.StatusCode,
+				Body:   string(body),
+				Method: req.Method,
+				URL:    req.URL.String(),
+			}
+		}
+		return fmt.Errorf("unexpected status code: %d", res.StatusCode)
+	}
+
+	if err := mapMaintenanceToHTTPError(req.URL.String(), req.Method, string(body)); err != nil {
+		return err
+	}
+	return nil
 }
 
 // GetUser will fetch the user for the given channelID.
@@ -478,146 +562,16 @@ func (c *Client) GetStreams(
 	return parsed, err
 }
 
-// fetchCSRF fetches the CSRF value.
-func (c *Client) fetchCSRF(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		csrfURL,
-		nil,
-	)
-	if err != nil {
-		panic(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "*/*")
-	req.Header.Set("User-Agent", c.userAgent)
-
-	resp, err := c.Do(req)
-	if err != nil {
-		panic(err)
-	}
-	defer resp.Body.Close()
-
-	// Check the response
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	// Uses the cookie jar for further request.
-
-	return nil
-}
-
-// recycleSession will login with the given sessionToken.
-func (c *Client) recycleSession(
-	ctx context.Context,
-	sessionToken string,
-) (Credentials, error) {
-	log.Info().Msg("refreshing session")
-
-	if err := c.fetchCSRF(ctx); err != nil {
-		return Credentials{}, fmt.Errorf("failed to fetch CSRF: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		sessionURL,
-		nil,
-	)
-	if err != nil {
-		panic(err)
-	}
-	req.Header.Add("Cookie", "__Secure-next-auth.session-token="+sessionToken)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", c.userAgent)
-
-	log := log.With().
-		Str("method", "GET").
-		Str("url", sessionURL).
-		Logger()
-
-	res, err := c.Do(req)
-	if err != nil {
-		log.Err(err).Msg("failed to refresh token")
-		return Credentials{}, err
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		log.Err(err).Msg("failed to read body")
-		return Credentials{}, err
-	}
-
-	if res.StatusCode != http.StatusOK {
-		if res.StatusCode == http.StatusUnauthorized {
-			log.Err(err).
-				Str("response", string(body)).
-				Int("status", res.StatusCode).
-				Str("sessionToken", sessionToken).
-				Msg("unexpected status code (refresh token is already used?)")
-		}
-		err := fmt.Errorf("unexpected status code: %d", res.StatusCode)
-		log.Err(err).
-			Str("response", string(body)).
-			Int("status", res.StatusCode).
-			Str("sessionToken", sessionToken).
-			Msg("unexpected status code")
-		if res.StatusCode >= http.StatusInternalServerError {
-			return Credentials{}, HTTPError{
-				Status: res.StatusCode,
-				Body:   string(body),
-				Method: req.Method,
-				URL:    req.URL.String(),
-			}
-		}
-		return Credentials{}, err
-	}
-
-	if err := mapMaintenanceToHTTPError(req.URL.String(), req.Method, string(body)); err != nil {
-		return Credentials{}, err
-	}
-	var sr SessionResponse
-	if err := json.Unmarshal(body, &sr); err != nil {
-		log.Err(err).
-			Str("raw_message", string(body)).
-			Msg("failed to decode JSON")
-		return Credentials{}, fmt.Errorf(
-			"failed to decode login (with refresh token) response: %w",
-			err,
-		)
-	}
-
-	// Get new session token
-	var newSessionToken string
-	for _, cookie := range res.Cookies() {
-		if cookie.Name == "__Secure-next-auth.session-token" {
-			newSessionToken = cookie.Value
-		}
-	}
-	if newSessionToken == "" {
-		return Credentials{}, fmt.Errorf("no session token found")
-	}
-
-	if sr.AccessToken == "" {
-		return Credentials{}, fmt.Errorf(
-			"no access token found, session token is invalid, please fetch a new one from your browser cookies",
-		)
-	}
-
-	// Validate
-	var claims Claims
-	_, _, err = jwt.NewParser().ParseUnverified(sr.AccessToken, &claims)
-	return Credentials{
-		AccessToken:  sr.AccessToken,
-		SessionToken: newSessionToken,
-	}, err
-}
-
 // GetStreamPlaybackURL will fetch the playback URL for the given streamID.
+//
+// When a session token is available, the authenticated playback-url endpoint
+// is used. Otherwise, it falls back to the anonymous guest-preview endpoint.
 func (c *Client) GetStreamPlaybackURL(ctx context.Context, streamID string) (string, error) {
+	cachedCreds, err := c.credentialsCache.Get()
+	if err != nil || cachedCreds.SessionToken == "" {
+		return c.getGuestPlaybackURL(ctx, streamID)
+	}
+
 	u, err := url.Parse(fmt.Sprintf(streamPlaybackURL, streamID))
 	if err != nil {
 		panic(err)
@@ -711,6 +665,141 @@ func (c *Client) GetStreamPlaybackURL(ctx context.Context, streamID string) (str
 		)
 	}
 	return parsed, nil
+}
+
+// getGuestPlaybackURL fetches the playback URL anonymously through the
+// guest-preview endpoint. The returned URL is short-lived, so it must be
+// fetched again for each playlist rotation.
+func (c *Client) getGuestPlaybackURL(ctx context.Context, streamID string) (string, error) {
+	u, err := url.Parse(fmt.Sprintf(guestPreviewURL, streamID))
+	if err != nil {
+		panic(err)
+	}
+	req, err := c.NewAuthRequestWithContext(ctx, http.MethodPost, u.String(), nil)
+	if err != nil {
+		log.Err(err).Msg("failed to create request")
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://www.withny.fun")
+	req.Header.Set("Referer", "https://www.withny.fun/")
+	req.Header.Set("X-Withny-Request", "1")
+
+	log := log.With().
+		Str("method", "POST").
+		Stringer("url", u).
+		Str("streamID", streamID).
+		Logger()
+
+	res, err := c.Do(req)
+	if err != nil {
+		log.Err(err).Msg("failed to get guest playback URL")
+		return "", err
+	}
+	defer res.Body.Close()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		log.Err(err).Msg("failed to read body")
+		return "", err
+	}
+
+	if res.StatusCode != http.StatusOK {
+		err := fmt.Errorf("unexpected status code: %d", res.StatusCode)
+		log.Err(err).
+			Str("response", string(body)).
+			Int("status", res.StatusCode).
+			Msg("unexpected status code")
+		if res.StatusCode >= http.StatusInternalServerError {
+			return "", HTTPError{
+				Status: res.StatusCode,
+				Body:   string(body),
+				Method: req.Method,
+				URL:    req.URL.String(),
+			}
+		}
+		return "", err
+	}
+
+	if err := mapMaintenanceToHTTPError(req.URL.String(), req.Method, string(body)); err != nil {
+		return "", err
+	}
+
+	var parsed GuestPreviewResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		log.Err(err).
+			Str("raw_message", string(body)).
+			Msg("failed to decode JSON")
+		return "", fmt.Errorf("failed to decode guest-preview JSON response: %w", err)
+	}
+	if parsed.PlaybackURL == "" {
+		return "", fmt.Errorf("no playback URL found in guest-preview response")
+	}
+	return parsed.PlaybackURL, nil
+}
+
+// FetchChatToken fetches a Bearer token for the chat (AppSync) API.
+//
+// It works both anonymously and authenticated.
+func (c *Client) FetchChatToken(ctx context.Context) (string, error) {
+	req, err := c.NewAuthRequestWithContext(ctx, http.MethodPost, chatsTokenURL, strings.NewReader("{}"))
+	if err != nil {
+		log.Err(err).Msg("failed to create request")
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://www.withny.fun")
+	req.Header.Set("Referer", "https://www.withny.fun/")
+	req.Header.Set("X-Withny-Request", "1")
+
+	log := log.With().
+		Str("method", "POST").
+		Str("url", chatsTokenURL).
+		Logger()
+
+	res, err := c.Do(req)
+	if err != nil {
+		log.Err(err).Msg("failed to fetch chat token")
+		return "", err
+	}
+	defer res.Body.Close()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		log.Err(err).Msg("failed to read body")
+		return "", err
+	}
+
+	if res.StatusCode != http.StatusOK {
+		err := fmt.Errorf("unexpected status code: %d", res.StatusCode)
+		log.Err(err).
+			Str("response", string(body)).
+			Int("status", res.StatusCode).
+			Msg("unexpected status code")
+		if res.StatusCode >= http.StatusInternalServerError {
+			return "", HTTPError{
+				Status: res.StatusCode,
+				Body:   string(body),
+				Method: req.Method,
+				URL:    req.URL.String(),
+			}
+		}
+		return "", err
+	}
+
+	var parsed ChatTokenResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		log.Err(err).
+			Str("raw_message", string(body)).
+			Msg("failed to decode JSON")
+		return "", fmt.Errorf("failed to decode chats/token JSON response: %w", err)
+	}
+	if parsed.Token == "" {
+		return "", fmt.Errorf("no token found in chats/token response")
+	}
+	return parsed.Token, nil
 }
 
 // GetPlaylists will fetch the playlists from the given playbackURL.

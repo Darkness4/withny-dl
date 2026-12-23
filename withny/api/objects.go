@@ -11,9 +11,16 @@ type MetaData struct {
 	Stream GetStreamsResponseElement
 }
 
-// SessionResponse is the response of the session request.
-type SessionResponse struct {
-	AccessToken string `json:"accessToken"`
+// GuestPreviewResponse is the response of the guest-preview request.
+type GuestPreviewResponse struct {
+	PlaybackURL string      `json:"playbackUrl"`
+	RemainingMs json.Number `json:"remainingMs"`
+}
+
+// ChatTokenResponse is the response of the chats/token request.
+type ChatTokenResponse struct {
+	Token     string `json:"token"`
+	TokenType string `json:"tokenType"`
 }
 
 // GetUserResponse is the response of the get user request.

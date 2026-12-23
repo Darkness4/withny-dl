@@ -19,6 +19,7 @@ out/
 *.local
 cookies.txt
 credentials*.yaml
+*.har
 
 .vscode/
 

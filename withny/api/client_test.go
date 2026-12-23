@@ -9,9 +9,29 @@ import (
 	"github.com/Darkness4/withny-dl/utils/secret"
 	"github.com/Darkness4/withny-dl/withny/api"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	_ "embed"
 )
+
+func TestRefreshSessionExpired(t *testing.T) {
+	server := httptest.NewServer(
+		http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+			require.Equal(t, "__Host-withny.sid=mock-session-token", req.Header.Get("Cookie"))
+			res.WriteHeader(http.StatusUnauthorized)
+		}),
+	)
+	impl := api.NewClient(
+		server.Client(),
+		secret.Static{SavedCredentials: api.SavedCredentials{SessionToken: "mock-session-token"}},
+		secret.NewMockCache(),
+	)
+
+	err := impl.RefreshSession(context.Background())
+
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "expired")
+}
 
 func TestGetPlaylistsRetry(t *testing.T) {
 	t.Run("retry until failure", func(t *testing.T) {

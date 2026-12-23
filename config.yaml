@@ -4,12 +4,12 @@
 ## Example of content:
 ##
 ## ```yaml
-## # Session-token (fetch from a cookie "__Secure-next-auth.session-token")
-## sessionToken: "ey..."
+## # Session-token (fetch from a cookie "__Host-withny.sid")
+## sessionToken: "s%3A..."
 ## ```
 ##
 credentialsFile: 'credentials.yaml'
-## Withny-dl refreshes the token and must store it somewhere.
+## Withny-dl validates the session and must store it somewhere.
 ## The file is encrypted.
 cachedCredentialsFile: 'withny-dl.json'
 ## The cache will be cleared after X failures to login.

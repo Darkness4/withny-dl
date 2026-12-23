@@ -18,7 +18,6 @@ func NewMockCache() *MockCache {
 	return &MockCache{
 		Credentials: api.CachedCredentials{
 			Credentials: api.Credentials{
-				AccessToken:  "mock-access-token",
 				SessionToken: "mock-session-token",
 			},
 			Hash: "mock-initial-hash",
@@ -36,7 +35,6 @@ func (m *MockCache) Get() (api.CachedCredentials, error) {
 
 // Set updates the in-memory credentials.
 func (m *MockCache) Set(creds api.Credentials) error {
-	m.Credentials.AccessToken = creds.AccessToken
 	m.Credentials.SessionToken = creds.SessionToken
 	m.Invalidated = false
 	return nil
@@ -45,7 +43,6 @@ func (m *MockCache) Set(creds api.Credentials) error {
 // Init sets the hash and clears tokens, simulating a fresh state.
 func (m *MockCache) Init(hash string) error {
 	m.Hash = hash
-	m.Credentials.AccessToken = ""
 	m.Credentials.SessionToken = ""
 	m.Invalidated = false
 	return nil

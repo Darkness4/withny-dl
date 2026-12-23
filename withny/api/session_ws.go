@@ -15,7 +15,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const socketIOURL = "wss://api.withny.fun/socket.io/"
+const socketIOURL = "wss://www.withny.fun/socket.io/"
 
 // SessionWebSocket is used to interact with the withny Socket.io session websocket.
 type SessionWebSocket struct {
@@ -63,18 +63,23 @@ func (w *SessionWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 	}
 	q := w.url.Query()
 	q.Set("uuid", w.streamUUID)
-	q.Set("token", creds.AccessToken)
 	q.Set("passCode", w.passCode)
 	q.Set("EIO", "4")
 	q.Set("transport", "websocket")
 	w.url.RawQuery = q.Encode()
 
+	headers := map[string][]string{
+		"Origin":     {"https://www.withny.fun"},
+		"User-Agent": {w.userAgent},
+	}
+	if creds.SessionToken != "" {
+		headers["Cookie"] = []string{sessionCookieName + "=" + creds.SessionToken}
+	}
+
 	// Connect to the websocket server
 	conn, _, err := websocket.Dial(ctx, w.url.String(), &websocket.DialOptions{
 		HTTPClient: w.Client.Client,
-		HTTPHeader: map[string][]string{
-			"Origin": {"https://www.withny.fun"},
-		},
+		HTTPHeader: headers,
 	})
 	if err != nil {
 		log.Err(err).Msg("failed to dial websocket")

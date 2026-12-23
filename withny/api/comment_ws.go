@@ -40,7 +40,7 @@ const queryFormat = `subscription MySubscription {
 // GraphQLEndpoint is the graphql endpoint for the withny chat.
 //
 // It is hardcoded here, but it can be found in the Next.JS static assets.
-const GraphQLEndpoint = "https://77fkxz2qsvclbkkbvzxjt2jley.appsync-api.ap-northeast-1.amazonaws.com/graphql"
+const GraphQLEndpoint = "https://n2ngeklqxbg5rhhgiiia7tjzom.appsync-api.ap-northeast-1.amazonaws.com/graphql"
 
 // CommentWebSocket is used to interact with the withny CommentWebSocket.
 type CommentWebSocket struct {
@@ -86,12 +86,13 @@ func (w *CommentWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 	ctx = log.WithContext(ctx)
 
 	// Build header query which is the base64 encoded value of the json of authorization and host.
-	creds, err := w.credentialsCache.Get()
+	chatToken, err := w.FetchChatToken(ctx)
 	if err != nil {
-		log.Err(err).Msg("failed to get cached credentials")
+		log.Err(err).Msg("failed to fetch chat token")
+		return nil, err
 	}
 	v := map[string]string{
-		"Authorization": "Bearer " + creds.AccessToken,
+		"Authorization": "Bearer " + chatToken,
 		"Host":          w.url.Host,
 	}
 	vjson, err := json.Marshal(v)
@@ -110,7 +111,9 @@ func (w *CommentWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 	conn, _, err := websocket.Dial(ctx, w.realtimeURL.String(), &websocket.DialOptions{
 		HTTPClient: w.Client.Client,
 		HTTPHeader: map[string][]string{
-			"Origin": {"https://www.withny.fun"},
+			"Origin":        {"https://www.withny.fun"},
+			"User-Agent":    {w.userAgent},
+			"Authorization": {"Bearer " + chatToken},
 		},
 		Subprotocols: []string{"graphql-ws"},
 	})
@@ -236,15 +239,16 @@ func (w *CommentWebSocket) Subscribe(
 		log.Err(err).Msg("failed to marshal query")
 		return err
 	}
-	creds, err := w.credentialsCache.Get()
+	chatToken, err := w.FetchChatToken(ctx)
 	if err != nil {
-		log.Err(err).Msg("failed to get cached credentials")
+		log.Err(err).Msg("failed to fetch chat token")
+		return err
 	}
 	msg := graphql.BuildSubscribeMessage(graphql.SubscribeMessagePayload{
 		Data: string(jsonQuery),
 		Extensions: map[string]any{
 			"authorization": map[string]string{
-				"Authorization": "Bearer " + creds.AccessToken,
+				"Authorization": "Bearer " + chatToken,
 				"host":          w.url.Host,
 			},
 		},
