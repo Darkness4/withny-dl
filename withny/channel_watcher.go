@@ -227,7 +227,13 @@ func (w *ChannelWatcher) HasNewStream(
 				// use this logic when we want to download any channel
 				return w.hasNewStreamMethodAPI(ctx, w.filterChannelID)
 			}
-			// use this logic when we want to download a specific channel
+			// The passcode is only needed when the stream is private, and public
+			// streams are listed.
+			res, err := w.hasNewStreamMethodAPI(ctx, w.filterChannelID)
+			if err != nil || res.HasNewStream {
+				return res, err
+			}
+			// Private streams are never listed: join the channel to find them.
 			return w.hasNewStreamMethodScrape(ctx, w.filterChannelID)
 		},
 	)
@@ -323,6 +329,14 @@ func (w *ChannelWatcher) hasNewStreamMethodScrape(
 
 	stream, err := api.FetchStreamMetadataSync(ctx, w.Client, suuid, w.params.PassCode)
 	if errors.Is(err, api.ErrStreamNotFound) {
+		return HasNewStreamResponse{}, nil
+	} else if errors.Is(err, api.ErrPassCodeRefused) || errors.Is(err, api.ErrSessionExpired) {
+		// Retrying faster or slower does not help: only the user can fix it. Keep
+		// polling, since the next stream may be public or have the right passcode.
+		log.Warn().
+			Err(err).
+			Str("channelID", channelID).
+			Msg("cannot look for private streams, check the passcode and the session token")
 		return HasNewStreamResponse{}, nil
 	} else if err != nil {
 		return HasNewStreamResponse{}, fmt.Errorf("failed to fetch stream metadata: %w", err)

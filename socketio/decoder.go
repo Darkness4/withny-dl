@@ -100,7 +100,7 @@ func UnmarshalV4(data []byte) (msg MessageV4, err error) {
 		}
 
 		// idx is on the '-'
-		if data[idx] == '-' {
+		if idx < len(data) && data[idx] == '-' {
 			idx++
 		}
 	}
@@ -115,7 +115,7 @@ func UnmarshalV4(data []byte) (msg MessageV4, err error) {
 		}
 
 		// idx is on the ','
-		if data[idx] == ',' {
+		if idx < len(data) && data[idx] == ',' {
 			idx++
 		}
 	}
@@ -131,7 +131,7 @@ func UnmarshalV4(data []byte) (msg MessageV4, err error) {
 	}
 
 	// Check if there is a payload (which begins either with '{' or '[')
-	if idx < len(data) && data[idx] == '{' || data[idx] == '[' {
+	if idx < len(data) && (data[idx] == '{' || data[idx] == '[') {
 		msg.Payload = data[idx:]
 	}
 

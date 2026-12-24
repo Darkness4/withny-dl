@@ -18,7 +18,34 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const socketIOURL = "wss://www.withny.fun/socket.io/"
+const (
+	socketIOURL = "wss://www.withny.fun/socket.io/"
+
+	// sessionRevokedCode is sent by the server when the session is invalid, or
+	// when there is none: joining a channel requires to be logged in.
+	sessionRevokedCode = "SESSION_REVOKED"
+)
+
+// socketConnectError is the payload received when the server refuses the
+// client.
+type socketConnectError struct {
+	Message string `json:"message"`
+	Data    struct {
+		Code string `json:"code"`
+	} `json:"data"`
+}
+
+// parseConnectError maps the refusal of the server to an error.
+func parseConnectError(payload []byte) error {
+	var refusal socketConnectError
+	if err := json.Unmarshal(payload, &refusal); err != nil {
+		return fmt.Errorf("refused by the server: %s", string(payload))
+	}
+	if refusal.Data.Code == sessionRevokedCode {
+		return fmt.Errorf("%w: %s", ErrSessionExpired, refusal.Message)
+	}
+	return fmt.Errorf("refused by the server: %s (code=%s)", refusal.Message, refusal.Data.Code)
+}
 
 // SessionWebSocket is used to interact with the withny Socket.io session websocket.
 type SessionWebSocket struct {
@@ -93,6 +120,9 @@ func (w *SessionWebSocket) Dial(ctx context.Context) (*websocket.Conn, error) {
 }
 
 // Watch listens on the WebSocket.
+//
+// It returns ErrSessionExpired when the user is not logged in, and
+// ErrPassCodeRefused when the live stream is private and the passcode is wrong.
 func (w *SessionWebSocket) Watch(
 	ctx context.Context,
 	conn *websocket.Conn,
@@ -131,12 +161,21 @@ func (w *SessionWebSocket) Watch(
 				continue
 			}
 
+			if decoded.Type == socketio.MessageTypeConnectError {
+				return parseConnectError(decoded.Payload)
+			}
+
 			// We only want one thing: the stream metadata. So we do a precise parsing.
 
 			var payload []json.RawMessage
 			if err := json.Unmarshal(decoded.Payload, &payload); err != nil {
 				log.Trace().Err(err).Any("msg", decoded).Msg("failed to unmarshal payload")
 				continue
+			}
+			// This event replaces the stream metadata when the passcode is wrong. It
+			// has no argument.
+			if len(payload) > 0 && string(payload[0]) == `"passCodeMissing"` {
+				return ErrPassCodeRefused
 			}
 			if len(payload) != 2 {
 				log.Trace().

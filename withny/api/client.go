@@ -71,6 +71,10 @@ func (e HTTPError) Error() string {
 // ErrStreamNotFound is when no stream is found when looking for the playback URL.
 var ErrStreamNotFound = errors.New("stream not found")
 
+// ErrPassCodeRefused is when a private stream is live, but the passcode is
+// missing or wrong.
+var ErrPassCodeRefused = errors.New("passcode is missing or wrong")
+
 // ErrSessionExpired is when the session token is no longer valid.
 var ErrSessionExpired = errors.New("session expired")
 

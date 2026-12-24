@@ -183,6 +183,7 @@ channels:
 
   'admin':
     ## Set the passcode to access channel (optional, default: "").
+    ## It must be 4 to 32 letters or digits. Private streams require a session token.
     passCode: ''
     labels:
       EnglishName: Admin
@@ -328,6 +329,7 @@ defaultParams:
 channels:
   'admin':
     ## Set the passcode to access channel (optional, default: "").
+    ## It must be 4 to 32 letters or digits. Private streams require a session token.
     passCode: ''
     labels:
       EnglishName: Admin
