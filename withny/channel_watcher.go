@@ -359,6 +359,16 @@ func (w *ChannelWatcher) validateAndFetchStreamData(
 	}
 
 	playbackURL, err := w.GetStreamPlaybackURL(ctx, streamUUID)
+	if unauthorized, ok := errors.AsType[api.UnauthorizedError](err); ok {
+		// Expected on paid streams: the user has no ticket. This is not a failure,
+		// so keep polling: the ticket may be bought later, or a free stream started.
+		log.Info().
+			Str("channelID", channelID).
+			Str("streamID", streamUUID).
+			Str("reason", unauthorized.Body).
+			Msg("stream is not accessible with this account, skipping")
+		return HasNewStreamResponse{}, nil
+	}
 	if err != nil {
 		err = fmt.Errorf("failed to fetch stream playback url: %w", err)
 		w.notifyOn403OrUnknownError(ctx, channelID, err)

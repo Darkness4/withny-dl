@@ -74,7 +74,8 @@ var ErrStreamNotFound = errors.New("stream not found")
 // ErrSessionExpired is when the session token is no longer valid.
 var ErrSessionExpired = errors.New("session expired")
 
-// UnauthorizedError is when the request is unauthorized.
+// UnauthorizedError is when the session is not allowed to view a stream, e.g.
+// when the stream requires a ticket that the user did not buy.
 type UnauthorizedError struct {
 	Body string
 }
@@ -636,6 +637,8 @@ func (c *Client) GetStreams(
 //
 // When a session token is available, the authenticated playback-url endpoint
 // is used. Otherwise, it falls back to the anonymous guest-preview endpoint.
+//
+// It returns an UnauthorizedError when the user cannot view the stream.
 func (c *Client) GetStreamPlaybackURL(ctx context.Context, streamID string) (string, error) {
 	cachedCreds, err := c.credentialsCache.Get()
 	if err != nil || cachedCreds.SessionToken == "" {
@@ -679,6 +682,13 @@ func (c *Client) GetStreamPlaybackURL(ctx context.Context, streamID string) (str
 
 	if res.StatusCode != http.StatusOK {
 		switch res.StatusCode {
+		case http.StatusUnauthorized:
+			var errMsg ErrorResponse
+			if err := json.Unmarshal(body, &errMsg); err != nil || errMsg.Message == "" {
+				return "", UnauthorizedError{Body: string(body)}
+			}
+			return "", UnauthorizedError{Body: errMsg.Message}
+
 		case http.StatusInternalServerError:
 			var errMsg ErrorResponse
 			err = json.Unmarshal(body, &errMsg)
