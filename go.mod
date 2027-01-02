@@ -13,7 +13,7 @@ require (
 	github.com/mattn/go-pointer v0.0.1
 	github.com/nicholas-fedor/shoutrrr v0.29.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/rs/zerolog v1.35.1
+	github.com/rs/zerolog v1.36.0
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.17.1
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
